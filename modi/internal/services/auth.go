@@ -3,7 +3,10 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/ZaneLittle/modi/internal/middleware"
@@ -107,7 +110,7 @@ func (s *authService) Login(ctx context.Context, email, password string) (*Login
 
 	refreshToken := middleware.GenerateRefreshToken()
 
-	key := "session:" + refreshToken
+	key := refreshSessionKey(refreshToken)
 	value := user.ID.String()
 	err = s.redis.Set(ctx, key, value, s.refreshTTL).Err()
 	if err != nil {
@@ -124,7 +127,7 @@ func (s *authService) Login(ctx context.Context, email, password string) (*Login
 }
 
 func (s *authService) RefreshToken(ctx context.Context, refreshToken string) (*RefreshResponse, error) {
-	key := "session:" + refreshToken
+	key := refreshSessionKey(refreshToken)
 	userIDStr, err := s.redis.Get(ctx, key).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
@@ -149,7 +152,7 @@ func (s *authService) RefreshToken(ctx context.Context, refreshToken string) (*R
 	}
 
 	newRefreshToken := middleware.GenerateRefreshToken()
-	newKey := "session:" + newRefreshToken
+	newKey := refreshSessionKey(newRefreshToken)
 
 	pipe := s.redis.Pipeline()
 	pipe.Set(ctx, newKey, userIDStr, s.refreshTTL)
@@ -166,12 +169,19 @@ func (s *authService) RefreshToken(ctx context.Context, refreshToken string) (*R
 }
 
 func (s *authService) Logout(ctx context.Context, refreshToken string) error {
-	key := "session:" + refreshToken
+	key := refreshSessionKey(refreshToken)
 	err := s.redis.Del(ctx, key).Err()
 	if err != nil {
 		return err
 	}
 	return nil
+}
+
+// refreshSessionKey avoids storing bearer refresh tokens in Redis in plaintext.
+// A Redis read alone therefore cannot be replayed as an authenticated session.
+func refreshSessionKey(refreshToken string) string {
+	sum := sha256.Sum256([]byte(refreshToken))
+	return "session:" + hex.EncodeToString(sum[:])
 }
 
 // DeleteAccount deletes a user account and all associated data.
@@ -183,16 +193,23 @@ func (s *authService) DeleteAccount(ctx context.Context, userID uuid.UUID) error
 		key := iter.Val()
 		val, err := s.redis.Get(ctx, key).Result()
 		if err != nil {
+			if !errors.Is(err, redis.Nil) {
+				slog.WarnContext(ctx, "failed to read refresh session from Redis", "user_id", userID, "error", err)
+			}
 			continue
 		}
 
 		if val == userID.String() {
-			_ = s.redis.Del(ctx, key).Err() // Best effort deletion
+			if err := s.redis.Del(ctx, key).Err(); err != nil {
+				slog.WarnContext(ctx, "failed to delete refresh session from Redis", "user_id", userID, "error", err)
+			}
 		}
 	}
 
 	// Continue with user deletion even if Redis scan/delete had errors
-	_ = iter.Err() // Best effort - log if needed but don't fail account deletion
+	if err := iter.Err(); err != nil {
+		slog.WarnContext(ctx, "failed to scan refresh sessions in Redis", "user_id", userID, "error", err)
+	}
 
 	// Delete the user from database (this will cascade if foreign keys are set up)
 	err := s.userRepo.Delete(ctx, userID)
