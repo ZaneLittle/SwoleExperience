@@ -1,13 +1,8 @@
-version: 2
+version: "2"
 
 run:
   timeout: 5m
   tests: true
-  skip-dirs:
-    - bin
-    - tmp
-    - vendor
-
 formatters:
   enable:
     - gofmt
@@ -25,25 +20,28 @@ linters:
     - gosec
     - gocritic
 
-linters-settings:
-  errcheck:
-    check-type-assertions: true
-    check-blank: true
-  
-  govet:
-    check-shadowing: true
-  
-  revive:
-    min-confidence: 0.8
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    govet:
+      enable:
+        - shadow
+    revive:
+      confidence: 0.8
+  exclusions:
+    paths:
+      - bin
+      - tmp
+      - vendor
+    rules:
+      # Exclude some linters from running on tests files
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
 
 issues:
-  exclude-use-default: false
   max-issues-per-linter: 0
   max-same-issues: 0
-  exclude:
-    # Exclude some linters from running on tests files
-    - path: _test\.go
-      linters:
-        - errcheck
-        - gosec
 
