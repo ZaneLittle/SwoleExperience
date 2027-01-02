@@ -35,6 +35,7 @@ COPY --chown=nginx:nginx --from=builder /app/dist ./
 
 # Copy custom nginx configuration
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY security-headers.conf /etc/nginx/security-headers.conf
 
 # Non-root nginx serves the app on an unprivileged port.
 EXPOSE 42069

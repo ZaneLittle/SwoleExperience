@@ -33,11 +33,12 @@ type rateLimitEntry struct {
 // to authentication endpoints; deployments with multiple API replicas should
 // enforce an equivalent limit at Cloudflare or their shared gateway as well.
 type RateLimiter struct {
-	mu      sync.Mutex
-	entries map[string]rateLimitEntry
-	limit   int
-	window  time.Duration
-	now     func() time.Time
+	mu          sync.Mutex
+	entries     map[string]rateLimitEntry
+	limit       int
+	window      time.Duration
+	nextCleanup time.Time
+	now         func() time.Time
 }
 
 // NewRateLimiter creates a limiter that allows limit requests per client IP
@@ -58,6 +59,14 @@ func (l *RateLimiter) Middleware() gin.HandlerFunc {
 		key := c.ClientIP()
 
 		l.mu.Lock()
+		if !now.Before(l.nextCleanup) {
+			for clientIP, existing := range l.entries {
+				if !now.Before(existing.resetAt) {
+					delete(l.entries, clientIP)
+				}
+			}
+			l.nextCleanup = now.Add(l.window)
+		}
 		entry := l.entries[key]
 		if entry.resetAt.IsZero() || !now.Before(entry.resetAt) {
 			entry = rateLimitEntry{resetAt: now.Add(l.window)}
@@ -68,7 +77,7 @@ func (l *RateLimiter) Middleware() gin.HandlerFunc {
 		l.mu.Unlock()
 
 		if !allowed {
-			retryAfter := int(time.Until(entry.resetAt).Seconds())
+			retryAfter := int(entry.resetAt.Sub(now).Seconds())
 			if retryAfter < 1 {
 				retryAfter = 1
 			}
