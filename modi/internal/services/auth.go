@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/ZaneLittle/modi/internal/middleware"
@@ -192,16 +193,23 @@ func (s *authService) DeleteAccount(ctx context.Context, userID uuid.UUID) error
 		key := iter.Val()
 		val, err := s.redis.Get(ctx, key).Result()
 		if err != nil {
+			if !errors.Is(err, redis.Nil) {
+				slog.WarnContext(ctx, "failed to read refresh session from Redis", "user_id", userID, "error", err)
+			}
 			continue
 		}
 
 		if val == userID.String() {
-			_ = s.redis.Del(ctx, key).Err() // Best effort deletion
+			if err := s.redis.Del(ctx, key).Err(); err != nil {
+				slog.WarnContext(ctx, "failed to delete refresh session from Redis", "user_id", userID, "error", err)
+			}
 		}
 	}
 
 	// Continue with user deletion even if Redis scan/delete had errors
-	_ = iter.Err() // Best effort - log if needed but don't fail account deletion
+	if err := iter.Err(); err != nil {
+		slog.WarnContext(ctx, "failed to scan refresh sessions in Redis", "user_id", userID, "error", err)
+	}
 
 	// Delete the user from database (this will cascade if foreign keys are set up)
 	err := s.userRepo.Delete(ctx, userID)
